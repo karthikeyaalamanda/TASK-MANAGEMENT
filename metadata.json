@@ -1,0 +1,6 @@
+{
+  "name": "Task Management Application",
+  "description": "A secure, resilient, and responsive full-stack task manager featuring real-time client sync and Google Login security.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

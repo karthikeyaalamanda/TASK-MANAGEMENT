@@ -1,0 +1,134 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global safety net - Deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Reusable Primitives ---
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      // In a real OAuth environment with Google Login, the email token is verified.
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validation Blueprints ---
+
+    // User Validator
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt'])
+        && data.keys().size() == 5
+        && data.uid is string && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 320
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.photoURL is string && data.photoURL.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    // Task Validator
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'status', 'priority', 'dueDate', 'ownerId', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().size() == 10
+        && data.id is string && data.id.size() <= 128
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 4000
+        && data.status is string && (data.status == 'todo' || data.status == 'in_progress' || data.status == 'completed')
+        && data.priority is string && (data.priority == 'low' || data.priority == 'medium' || data.priority == 'high')
+        && data.dueDate is string && data.dueDate.size() <= 100
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.category is string && data.category.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Category Validator
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'color', 'ownerId', 'createdAt'])
+        && data.keys().size() == 5
+        && data.id is string && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.color is string && data.color.size() <= 50
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Routes ---
+
+    // Users Collection
+    match /users/{userId} {
+      // Single-document getters - restricted to themselves
+      allow get: if isOwner(userId);
+      allow create: if isEmailVerified() && isValidId(userId) && userId == request.auth.uid && isValidUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isEmailVerified() && isValidId(userId) && userId == request.auth.uid && isValidUser(incoming()) 
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email']);
+      allow delete: if false; // Profiles are permanent once created
+    }
+
+    // Tasks Collection
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid; // Secure list enforcement
+      
+      allow create: if isEmailVerified() && isValidId(taskId) && isOwner(incoming().ownerId) 
+        && isValidTask(incoming()) 
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified() && isValidId(taskId) && isOwner(existing().ownerId) 
+        && isValidTask(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Generic Full Task Fields Update
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'priority', 'dueDate', 'category', 'updatedAt']) ||
+          // Action 2: Change Status only
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+
+      allow delete: if isEmailVerified() && isValidId(taskId) && isOwner(existing().ownerId);
+    }
+
+    // Categories Collection
+    match /categories/{categoryId} {
+      allow get: if isSignedIn() && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid; // Secure list enforcement
+
+      allow create: if isEmailVerified() && isValidId(categoryId) && isOwner(incoming().ownerId)
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isEmailVerified() && isValidId(categoryId) && isOwner(existing().ownerId)
+        && isValidCategory(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color']);
+
+      allow delete: if isEmailVerified() && isValidId(categoryId) && isOwner(existing().ownerId);
+    }
+  }
+}
